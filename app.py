@@ -3,7 +3,7 @@ import re
 import sys
 import time
 import threading
-from flask import Flask, request, render_template_string, send_from_directory
+from flask import Flask, request, render_template_string, send_from_directory, redirect, url_for
 
 app = Flask(__name__)
 SAVE_DIR = "kayitlar"
@@ -32,10 +32,18 @@ HTML = """
       </div>
     {% endif %}
     <textarea id="editor" name="code" rows="14" placeholder="Type" style="width: 100%; max-width: 600px; font-size: 15px; padding: 10px; box-sizing: border-box;">{{ acik_kod }}</textarea><br><br>
-    <div style="margin-top: 8px;">
-      <button type="submit" style="background-color: green; color: white; border: none; border-radius: 4px; font-size: 16px; padding: 10px 18px;">Save</button>
-      <button type="button" id="undoBtn" style="font-size: 16px; padding: 10px 14px; margin-left: 8px;">←</button>
-      <button type="button" id="redoBtn" style="font-size: 16px; padding: 10px 14px; margin-left: 4px;">→</button>
+    <div style="margin-top: 8px; display: flex; justify-content: space-between; align-items: center; max-width: 600px;">
+      <div>
+        <button type="submit" style="background-color: green; color: white; border: none; border-radius: 4px; font-size: 16px; padding: 10px 18px;">Save</button>
+        <button type="button" id="undoBtn" style="font-size: 16px; padding: 10px 14px; margin-left: 8px;">←</button>
+        <button type="button" id="redoBtn" style="font-size: 16px; padding: 10px 14px; margin-left: 4px;">→</button>
+      </div>
+      {% if acik_dosya_adi %}
+        <div>
+          <input type="hidden" name="silinecek_dosya" value="{{ acik_dosya_adi }}">
+          <button type="button" id="deleteBtn" style="background-color: #e53935; color: white; border: none; border-radius: 4px; font-size: 16px; padding: 10px 18px; cursor: pointer;">Delete</button>
+        </div>
+      {% endif %}
     </div>
   </form>
 
@@ -101,6 +109,57 @@ HTML = """
         gecmisKaydet();
       }
     });
+
+    const deleteBtn = document.getElementById("deleteBtn");
+    if (deleteBtn) {
+      let durum = "idle";
+      let sayacTimer = null;
+      let iptalTimer = null;
+
+      function sifirla() {
+        clearInterval(sayacTimer);
+        clearTimeout(iptalTimer);
+        durum = "idle";
+        deleteBtn.textContent = "Delete";
+        deleteBtn.style.backgroundColor = "#e53935";
+        deleteBtn.style.cursor = "pointer";
+      }
+
+      deleteBtn.addEventListener("click", function () {
+        if (durum === "idle") {
+          durum = "counting";
+          let kalan = 5;
+          deleteBtn.style.backgroundColor = "#8b0000";
+          deleteBtn.style.cursor = "not-allowed";
+          deleteBtn.textContent = kalan;
+
+          sayacTimer = setInterval(function () {
+            kalan--;
+            if (kalan > 0) {
+              deleteBtn.textContent = kalan;
+            } else {
+              clearInterval(sayacTimer);
+              durum = "ready";
+              deleteBtn.textContent = "Sure?";
+              deleteBtn.style.cursor = "pointer";
+
+              iptalTimer = setTimeout(function () {
+                sifirla();
+              }, 10000);
+            }
+          }, 1000);
+        } else if (durum === "ready") {
+          clearTimeout(iptalTimer);
+          const form = document.querySelector("form");
+          const hiddenAction = document.createElement("input");
+          hiddenAction.type = "hidden";
+          hiddenAction.name = "action";
+          hiddenAction.value = "delete";
+          form.appendChild(hiddenAction);
+          form.submit();
+        }
+      });
+    }
   </script>
 </body>
 </html>
@@ -117,6 +176,13 @@ def index():
     if request.method == "POST":
         islem = request.form.get("action", "save")
         kod = request.form.get("code", "")
+
+        if islem == "delete":
+            silinecek = guvenli_dosya_adi(request.form.get("silinecek_dosya", ""))
+            silinecek_yol = os.path.join(SAVE_DIR, silinecek)
+            if os.path.isfile(silinecek_yol):
+                os.remove(silinecek_yol)
+            return redirect(url_for("index"))
 
         if islem == "rename":
             eski_ad = guvenli_dosya_adi(request.form.get("eski_dosya_adi", ""))
