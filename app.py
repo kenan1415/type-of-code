@@ -18,7 +18,23 @@ HTML = """
   <title>Type of Code</title>
 </head>
 <body>
-  <h2>Type of Code</h2>
+  <div style="display: flex; align-items: center; gap: 10px;">
+    <h2 style="margin: 0;">Type of Code</h2>
+    <button type="button" id="settingsBtn" onclick="toggleSettings()" style="background: none; border: none; padding: 0; cursor: pointer;">
+      <img src="https://raw.githubusercontent.com/kenan1415/type-of-code/main/cark.png" alt="Ayarlar" style="width: 28px; height: 28px; vertical-align: middle;">
+    </button>
+  </div><br>
+
+  <div id="settingsModal" style="display: none; border: 1px solid #ccc; background: #f9f9f9; padding: 14px; border-radius: 6px; max-width: 420px; margin-bottom: 14px;">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+      <strong>Ayarlar</strong>
+      <button type="button" onclick="toggleSettings()" style="cursor: pointer;">✕</button>
+    </div>
+    <label style="display: flex; align-items: center; justify-content: space-between; cursor: pointer;">
+      <span>Delete 5s geri sayım ve "Sure?" onayı</span>
+      <input type="checkbox" id="deleteConfirmToggle" checked onchange="saveDeleteSetting()">
+    </label>
+  </div>
   <form method="post">
     <input type="text" name="filename" value="{{ acik_dosya_adi }}" placeholder="my_file.py" maxlength="10" required style="width: 100%; max-width: 420px; font-size: 16px; padding: 8px; box-sizing: border-box;"><br><br>
     {% if acik_dosya_adi %}
@@ -71,6 +87,30 @@ HTML = """
         history.push(val);
         historyIndex = history.length - 1;
       }
+    }
+
+    const DELETE_CONFIRM_KEY = "deleteConfirmEnabled";
+
+    function isDeleteConfirmEnabled() {
+      const saved = localStorage.getItem(DELETE_CONFIRM_KEY);
+      return saved === null ? true : saved === "true";
+    }
+
+    function toggleSettings() {
+      const modal = document.getElementById("settingsModal");
+      const toggle = document.getElementById("deleteConfirmToggle");
+      if (!modal) return;
+      const opening = (modal.style.display !== "block");
+      modal.style.display = opening ? "block" : "none";
+      if (opening && toggle) {
+        toggle.checked = isDeleteConfirmEnabled();
+      }
+    }
+
+    function saveDeleteSetting() {
+      const toggle = document.getElementById("deleteConfirmToggle");
+      if (!toggle) return;
+      localStorage.setItem(DELETE_CONFIRM_KEY, toggle.checked ? "true" : "false");
     }
 
     function toggleRenameBox() {
@@ -126,6 +166,17 @@ HTML = """
       }
 
       deleteBtn.addEventListener("click", function () {
+        if (!isDeleteConfirmEnabled()) {
+          const form = document.querySelector("form");
+          const hiddenAction = document.createElement("input");
+          hiddenAction.type = "hidden";
+          hiddenAction.name = "action";
+          hiddenAction.value = "delete";
+          form.appendChild(hiddenAction);
+          form.submit();
+          return;
+        }
+
         if (durum === "idle") {
           durum = "counting";
           let kalan = 5;
