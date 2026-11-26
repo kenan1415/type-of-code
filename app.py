@@ -1,0 +1,171 @@
+import os
+import re
+from flask import Flask, request, render_template_string, send_from_directory
+
+app = Flask(__name__)
+SAVE_DIR = "kayitlar"
+os.makedirs(SAVE_DIR, exist_ok=True)
+
+HTML = """
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Type of Code</title>
+</head>
+<body>
+  <h2>Type of Code</h2>
+  <form method="post">
+    <input type="text" name="filename" value="{{ acik_dosya_adi }}" placeholder="my_file.py" maxlength="10" required style="width: 100%; max-width: 420px; font-size: 16px; padding: 8px; box-sizing: border-box;"><br><br>
+    {% if acik_dosya_adi %}
+      <div style="margin-bottom: 12px;">
+        <button type="button" id="renameToggleBtn" onclick="toggleRenameBox()" style="font-size: 14px; padding: 6px 12px;">Change the name</button>
+        <div id="renameBox" style="display: none; margin-top: 8px;">
+          <input type="hidden" name="eski_dosya_adi" value="{{ acik_dosya_adi }}">
+          <input type="text" name="yeni_dosya_adi" value="{{ acik_dosya_adi }}" placeholder="yeni_ad.py" maxlength="10" style="width: 100%; max-width: 280px; font-size: 15px; padding: 7px; box-sizing: border-box;">
+          <button type="submit" name="action" value="rename" style="font-size: 14px; padding: 7px 14px; margin-left: 6px;">Verify</button>
+        </div>
+      </div>
+    {% endif %}
+    <textarea id="editor" name="code" rows="14" placeholder="Type" style="width: 100%; max-width: 600px; font-size: 15px; padding: 10px; box-sizing: border-box;">{{ acik_kod }}</textarea><br><br>
+    <div style="margin-top: 8px;">
+      <button type="submit" style="background-color: green; color: white; border: none; border-radius: 4px; font-size: 16px; padding: 10px 18px;">Save</button>
+      <button type="button" id="undoBtn" style="font-size: 16px; padding: 10px 14px; margin-left: 8px;">←</button>
+      <button type="button" id="redoBtn" style="font-size: 16px; padding: 10px 14px; margin-left: 4px;">→</button>
+    </div>
+  </form>
+
+  <h3>files</h3>
+  <ul>
+    {% for f in files %}
+      <li>
+        <a href="/?ac={{ f }}">{{ f }}</a> —
+        <a href="/dosya/{{ f }}">Download</a>
+      </li>
+    {% endfor %}
+  </ul>
+  <script>
+    const editor = document.getElementById("editor");
+    const undoBtn = document.getElementById("undoBtn");
+    const redoBtn = document.getElementById("redoBtn");
+
+    let history = [editor.value];
+    let historyIndex = 0;
+
+    function gecmisKaydet() {
+      const val = editor.value;
+      if (history[historyIndex] !== val) {
+        history = history.slice(0, historyIndex + 1);
+        history.push(val);
+        historyIndex = history.length - 1;
+      }
+    }
+
+    function toggleRenameBox() {
+      const box = document.getElementById("renameBox");
+      if (!box) return;
+      box.style.display = (box.style.display === "block") ? "none" : "block";
+    }
+
+    editor.addEventListener("input", gecmisKaydet);
+    editor.addEventListener("change", gecmisKaydet);
+
+    undoBtn.addEventListener("click", function () {
+      gecmisKaydet();
+      if (historyIndex > 0) {
+        historyIndex--;
+        editor.value = history[historyIndex];
+      }
+    });
+
+    redoBtn.addEventListener("click", function () {
+      if (historyIndex < history.length - 1) {
+        historyIndex++;
+        editor.value = history[historyIndex];
+      }
+    });
+
+    editor.addEventListener("keydown", function (e) {
+      if (e.key === '"' || e.keyCode === 222) {
+        e.preventDefault();
+        gecmisKaydet();
+        const start = editor.selectionStart;
+        const end = editor.selectionEnd;
+        const val = editor.value;
+        editor.value = val.slice(0, start) + '""' + val.slice(end);
+        editor.selectionStart = editor.selectionEnd = start + 1;
+        gecmisKaydet();
+      }
+    });
+  </script>
+</body>
+</html>
+"""
+
+def guvenli_dosya_adi(ad):
+    ad = os.path.basename(ad.strip())
+    ad = re.sub(r"[^a-zA-Z0-9._-]", "_", ad)
+    ad = ad[:10]
+    return ad or "kod.txt"
+
+@app.route("/", methods=["GET", "POST"])
+def index():
+    if request.method == "POST":
+        islem = request.form.get("action", "save")
+        kod = request.form.get("code", "")
+
+        if islem == "rename":
+            eski_ad = guvenli_dosya_adi(request.form.get("eski_dosya_adi", ""))
+            yeni_ad = guvenli_dosya_adi(request.form.get("yeni_dosya_adi", ""))
+            eski_yol = os.path.join(SAVE_DIR, eski_ad)
+            yeni_yol = os.path.join(SAVE_DIR, yeni_ad)
+
+            with open(yeni_yol, "w", encoding="utf-8") as f:
+                f.write(kod)
+            if eski_yol != yeni_yol and os.path.isfile(eski_yol):
+                os.remove(eski_yol)
+
+            return render_template_string(
+                HTML,
+                files=sorted(os.listdir(SAVE_DIR)),
+                acik_dosya_adi=yeni_ad,
+                acik_kod=kod,
+            )
+
+        dosya_adi = guvenli_dosya_adi(request.form.get("filename", ""))
+        with open(os.path.join(SAVE_DIR, dosya_adi), "w", encoding="utf-8") as f:
+            f.write(kod)
+        return render_template_string(
+            HTML,
+            files=sorted(os.listdir(SAVE_DIR)),
+            acik_dosya_adi=dosya_adi,
+            acik_kod=kod,
+        )
+
+    acik_dosya_adi = ""
+    acik_kod = ""
+    istenen = request.args.get("ac", "")
+    if istenen:
+        guvenli = guvenli_dosya_adi(istenen)
+        dosya_yolu = os.path.join(SAVE_DIR, guvenli)
+        if os.path.isfile(dosya_yolu):
+            acik_dosya_adi = guvenli
+            with open(dosya_yolu, "r", encoding="utf-8") as f:
+                acik_kod = f.read()
+
+    dosyalar = sorted(os.listdir(SAVE_DIR))
+    return render_template_string(
+        HTML,
+        files=dosyalar,
+        acik_dosya_adi=acik_dosya_adi,
+        acik_kod=acik_kod,
+    )
+
+@app.route("/dosya/<path:filename>")
+def dosya_goster(filename):
+    return send_from_directory(SAVE_DIR, filename, as_attachment=True)
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 15912))
+    app.run(host="0.0.0.0", port=port, debug=False)
