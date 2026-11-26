@@ -1,5 +1,8 @@
 import os
 import re
+import sys
+import time
+import threading
 from flask import Flask, request, render_template_string, send_from_directory
 
 app = Flask(__name__)
@@ -166,6 +169,19 @@ def index():
 def dosya_goster(filename):
     return send_from_directory(SAVE_DIR, filename, as_attachment=True)
 
+def dosya_degisimi_izle(dosya_yolu, kontrol_suresi=5):
+    son_degisiklik = os.path.getmtime(dosya_yolu)
+    while True:
+        time.sleep(kontrol_suresi)
+        try:
+            guncel_zaman = os.path.getmtime(dosya_yolu)
+            if guncel_zaman != son_degisiklik:
+                son_degisiklik = guncel_zaman
+                os.execv(sys.executable, [sys.executable] + sys.argv)
+        except OSError:
+            pass
+
 if __name__ == "__main__":
+    threading.Thread(target=dosya_degisimi_izle, args=(__file__, 5), daemon=True).start()
     port = int(os.environ.get("PORT", 15912))
     app.run(host="0.0.0.0", port=port, debug=False)
