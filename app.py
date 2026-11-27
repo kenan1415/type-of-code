@@ -4,10 +4,35 @@ import sys
 import time
 import threading
 from flask import Flask, request, render_template_string, send_from_directory, redirect, url_for
+import io
+import psycopg2
+from psycopg2.extras import RealDictCursor
+
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
+if DATABASE_URL.lower().startswith("postgres://"):
+    DATABASE_URL = "postgresql://" + DATABASE_URL[11:]
+elif DATABASE_URL.lower().startswith("postgresql://"):
+    DATABASE_URL = "postgresql://" + DATABASE_URL[13:]
+
+def get_conn():
+    if not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL ayarlanmamış.")
+    return psycopg2.connect(DATABASE_URL, sslmode="require")
+
+def init_db():
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS files (
+                    id SERIAL PRIMARY KEY,
+                    filename VARCHAR(10) UNIQUE NOT NULL,
+                    content TEXT NOT NULL DEFAULT '',
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+            """)
+        conn.commit()
 
 app = Flask(__name__)
-SAVE_DIR = "kayitlar"
-os.makedirs(SAVE_DIR, exist_ok=True)
 
 HTML = """
 <!doctype html>
@@ -222,43 +247,76 @@ def guvenli_dosya_adi(ad):
     ad = ad[:10]
     return ad or "kod.txt"
 
+def tum_dosya_adlari():
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT filename FROM files ORDER BY filename ASC;")
+            return [row[0] for row in cur.fetchall()]
+
+def dosya_getir(ad):
+    with get_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("SELECT filename, content FROM files WHERE filename = %s;", (ad,))
+            return cur.fetchone()
+
+def dosya_kaydet(ad, icerik):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO files (filename, content, updated_at)
+                VALUES (%s, %s, CURRENT_TIMESTAMP)
+                ON CONFLICT (filename)
+                DO UPDATE SET content = EXCLUDED.content, updated_at = CURRENT_TIMESTAMP;
+            """, (ad, icerik))
+        conn.commit()
+
+def dosya_yeniden_adlandir(eski_ad, yeni_ad, icerik):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO files (filename, content, updated_at)
+                VALUES (%s, %s, CURRENT_TIMESTAMP)
+                ON CONFLICT (filename)
+                DO UPDATE SET content = EXCLUDED.content, updated_at = CURRENT_TIMESTAMP;
+            """, (yeni_ad, icerik))
+            if eski_ad and eski_ad != yeni_ad:
+                cur.execute("DELETE FROM files WHERE filename = %s;", (eski_ad,))
+        conn.commit()
+
+def dosya_sil(ad):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM files WHERE filename = %s;", (ad,))
+        conn.commit()
+
 @app.route("/", methods=["GET", "POST"])
 def index():
+    init_db()
     if request.method == "POST":
         islem = request.form.get("action", "save")
         kod = request.form.get("code", "")
 
         if islem == "delete":
             silinecek = guvenli_dosya_adi(request.form.get("silinecek_dosya", ""))
-            silinecek_yol = os.path.join(SAVE_DIR, silinecek)
-            if os.path.isfile(silinecek_yol):
-                os.remove(silinecek_yol)
+            dosya_sil(silinecek)
             return redirect(url_for("index"))
 
         if islem == "rename":
             eski_ad = guvenli_dosya_adi(request.form.get("eski_dosya_adi", ""))
             yeni_ad = guvenli_dosya_adi(request.form.get("yeni_dosya_adi", ""))
-            eski_yol = os.path.join(SAVE_DIR, eski_ad)
-            yeni_yol = os.path.join(SAVE_DIR, yeni_ad)
-
-            with open(yeni_yol, "w", encoding="utf-8") as f:
-                f.write(kod)
-            if eski_yol != yeni_yol and os.path.isfile(eski_yol):
-                os.remove(eski_yol)
-
+            dosya_yeniden_adlandir(eski_ad, yeni_ad, kod)
             return render_template_string(
                 HTML,
-                files=sorted(os.listdir(SAVE_DIR)),
+                files=tum_dosya_adlari(),
                 acik_dosya_adi=yeni_ad,
                 acik_kod=kod,
             )
 
         dosya_adi = guvenli_dosya_adi(request.form.get("filename", ""))
-        with open(os.path.join(SAVE_DIR, dosya_adi), "w", encoding="utf-8") as f:
-            f.write(kod)
+        dosya_kaydet(dosya_adi, kod)
         return render_template_string(
             HTML,
-            files=sorted(os.listdir(SAVE_DIR)),
+            files=tum_dosya_adlari(),
             acik_dosya_adi=dosya_adi,
             acik_kod=kod,
         )
@@ -268,23 +326,27 @@ def index():
     istenen = request.args.get("ac", "")
     if istenen:
         guvenli = guvenli_dosya_adi(istenen)
-        dosya_yolu = os.path.join(SAVE_DIR, guvenli)
-        if os.path.isfile(dosya_yolu):
-            acik_dosya_adi = guvenli
-            with open(dosya_yolu, "r", encoding="utf-8") as f:
-                acik_kod = f.read()
+        kayit = dosya_getir(guvenli)
+        if kayit:
+            acik_dosya_adi = kayit["filename"]
+            acik_kod = kayit["content"]
 
-    dosyalar = sorted(os.listdir(SAVE_DIR))
     return render_template_string(
         HTML,
-        files=dosyalar,
+        files=tum_dosya_adlari(),
         acik_dosya_adi=acik_dosya_adi,
         acik_kod=acik_kod,
     )
 
 @app.route("/dosya/<path:filename>")
 def dosya_goster(filename):
-    return send_from_directory(SAVE_DIR, filename, as_attachment=True)
+    guvenli = guvenli_dosya_adi(filename)
+    kayit = dosya_getir(guvenli)
+    if not kayit:
+        return "Dosya bulunamadı.", 404
+    buf = io.BytesIO(kayit["content"].encode("utf-8"))
+    buf.seek(0)
+    return send_file(buf, as_attachment=True, download_name=kayit["filename"])
 
 def dosya_degisimi_izle(dosya_yolu, kontrol_suresi=5):
     son_degisiklik = os.path.getmtime(dosya_yolu)
