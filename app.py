@@ -3,7 +3,7 @@ import re
 import sys
 import time
 import threading
-from flask import Flask, request, render_template_string, send_from_directory, redirect, url_for
+from flask import Flask, request, render_template_string, send_file, redirect, url_for
 import io
 import psycopg2
 from psycopg2.extras import RealDictCursor
@@ -55,8 +55,11 @@ HTML = """
       <strong>Ayarlar</strong>
       <button type="button" onclick="toggleSettings()" style="cursor: pointer;">✕</button>
     </div>
+  <hr style="margin: 10px 0; border: none; border-top: 1px solid #ddd;">
+  <button type="button" onclick="document.getElementById('addFileInput').click()" style="font-size: 14px; padding: 6px 12px; cursor: pointer;">Add file</button>
+  <input type="file" id="addFileInput" style="display: none;" onchange="handleAddFile(this)">
     <label style="display: flex; align-items: center; justify-content: space-between; cursor: pointer;">
-      <span>Delete 5s geri sayım ve "Sure?" onayı</span>
+      <span>Delete the 5-second countdown and the "Sure?" confirmation</span>
       <input type="checkbox" id="deleteConfirmToggle" checked onchange="saveDeleteSetting()">
     </label>
   </div>
@@ -136,6 +139,59 @@ HTML = """
       const toggle = document.getElementById("deleteConfirmToggle");
       if (!toggle) return;
       localStorage.setItem(DELETE_CONFIRM_KEY, toggle.checked ? "true" : "false");
+    }
+
+    function refreshFileList(files) {
+      const lists = document.querySelectorAll("ul");
+      const fileList = lists[lists.length - 1];
+      if (!fileList || !Array.isArray(files)) return;
+      fileList.innerHTML = "";
+      files.forEach(function (f) {
+        const li = document.createElement("li");
+        li.innerHTML = '<a href="/?ac=' + encodeURIComponent(f) + '">' + f + '</a> — <a href="/dosya/' + encodeURIComponent(f) + '">Download</a>';
+        fileList.appendChild(li);
+      });
+    }
+
+    function handleAddFile(input) {
+      const file = input.files && input.files[0];
+      if (!file) return;
+
+      const reader = new FileReader();
+      reader.onload = function (e) {
+        const content = e.target.result || "";
+        const filenameInput = document.querySelector('input[name="filename"]');
+        const isAlreadyWorking = Boolean(
+          "{{ acik_dosya_adi }}" ||
+          (filenameInput && filenameInput.value.trim() !== "") ||
+          (editor && editor.value.trim() !== "")
+        );
+
+        fetch("/upload-file", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filename: file.name,
+            content: content
+          })
+        })
+          .then(function (res) { return res.json(); })
+          .then(function (data) {
+            if (data.ok) {
+              refreshFileList(data.files);
+              if (!isAlreadyWorking && filenameInput && editor) {
+                filenameInput.value = data.filename;
+                editor.value = content;
+                history = [editor.value];
+                historyIndex = 0;
+              }
+            }
+          })
+          .finally(function () {
+            input.value = "";
+          });
+      };
+      reader.readAsText(file, "utf-8");
     }
 
     function toggleRenameBox() {
@@ -347,6 +403,17 @@ def dosya_goster(filename):
     buf = io.BytesIO(kayit["content"].encode("utf-8"))
     buf.seek(0)
     return send_file(buf, as_attachment=True, download_name=kayit["filename"])
+
+@app.route("/upload-file", methods=["POST"])
+def upload_file():
+    init_db()
+    veri = request.get_json(silent=True) or {}
+    dosya_adi = guvenli_dosya_adi(veri.get("filename", ""))
+    icerik = veri.get("content", "")
+    if not isinstance(icerik, str):
+        icerik = str(icerik)
+    dosya_kaydet(dosya_adi, icerik)
+    return {"ok": True, "filename": dosya_adi, "files": tum_dosya_adlari()}
 
 def dosya_degisimi_izle(dosya_yolu, kontrol_suresi=5):
     son_degisiklik = os.path.getmtime(dosya_yolu)
